@@ -1,0 +1,133 @@
+"""Worker runtime: leases jobs and processes them concurrently.
+
+Many worker processes can share one store; each runs ``concurrency`` jobs at a
+time. Store calls are blocking (SQLite) and are pushed to a thread so the event
+loop stays free for network I/O.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import socket
+import uuid
+from dataclasses import dataclass, field
+
+from .backoff import BackoffPolicy, is_retryable_status
+from .fetcher import Fetcher, FetchError
+from .models import Lease
+from .store import JobStore, StaleLeaseError
+
+log = logging.getLogger("scrapeplatform.worker")
+
+
+@dataclass
+class WorkerStats:
+    processed: int = 0
+    succeeded: int = 0
+    retried: int = 0
+    failed: int = 0
+    stale: int = 0
+
+
+@dataclass
+class Worker:
+    store: JobStore
+    fetcher: Fetcher
+    concurrency: int = 8
+    lease_s: float = 60.0
+    poll_interval_s: float = 0.5
+    backoff: BackoffPolicy = field(default_factory=BackoffPolicy)
+    worker_id: str = field(default_factory=lambda: f"{socket.gethostname()}-{uuid.uuid4().hex[:6]}")
+    stats: WorkerStats = field(default_factory=WorkerStats)
+
+    def __post_init__(self) -> None:
+        if self.concurrency < 1:
+            raise ValueError("concurrency must be >= 1")
+        self._sem = asyncio.Semaphore(self.concurrency)
+        self._inflight: set[asyncio.Task] = set()
+        self._stop = asyncio.Event()
+
+    # ------------------------------------------------------------ processing
+    async def _process(self, lease: Lease) -> None:
+        job, token = lease.job, lease.token
+        self.stats.processed += 1
+        try:
+            try:
+                fetched = await self.fetcher.fetch(job.spec)
+            except FetchError as exc:
+                await self._fail(lease, str(exc), retryable=True)
+                return
+            except Exception as exc:  # bug in a fetcher/extractor: don't retry forever
+                log.exception("unexpected error on job %s", job.id)
+                await self._fail(lease, f"internal: {type(exc).__name__}: {exc}", retryable=False)
+                return
+
+            if fetched.status_code >= 400:
+                await self._fail(lease, f"HTTP {fetched.status_code}",
+                                 retryable=is_retryable_status(fetched.status_code))
+                return
+            await asyncio.to_thread(self.store.complete, job.id, token, fetched, self.worker_id)
+            self.stats.succeeded += 1
+        except StaleLeaseError:
+            # Lease expired and job was reclaimed or cancelled: drop our result.
+            self.stats.stale += 1
+            log.warning("stale lease for job %s, result discarded", job.id)
+        finally:
+            self._sem.release()
+
+    async def _fail(self, lease: Lease, error: str, *, retryable: bool) -> None:
+        delay = self.backoff.delay(lease.job.attempts)
+        job = await asyncio.to_thread(self.store.fail, lease.job.id, lease.token, error,
+                                      retryable=retryable, retry_in_s=delay)
+        if job.status.value == "queued":
+            self.stats.retried += 1
+        else:
+            self.stats.failed += 1
+
+    # ------------------------------------------------------------------ loop
+    async def run_once(self) -> int:
+        """Lease as many jobs as there are free slots and start them. Returns count."""
+        free = 0
+        while not self._sem.locked():
+            await self._sem.acquire()
+            free += 1
+        leases = await asyncio.to_thread(self.store.lease, self.worker_id, free, self.lease_s) if free else []
+        for _ in range(free - len(leases)):
+            self._sem.release()
+        for lease in leases:
+            t = asyncio.create_task(self._process(lease))
+            self._inflight.add(t)
+            t.add_done_callback(self._inflight.discard)
+        return len(leases)
+
+    async def drain(self) -> None:
+        """Wait for in-flight jobs to finish."""
+        while self._inflight:
+            await asyncio.gather(*list(self._inflight), return_exceptions=True)
+
+    async def run_until_idle(self, max_rounds: int = 10_000) -> WorkerStats:
+        """Process until the queue has nothing ready (used by tests and one-shot CLI)."""
+        for _ in range(max_rounds):
+            started = await self.run_once()
+            if started == 0 and not self._inflight:
+                break
+            if self._inflight:
+                await asyncio.wait(list(self._inflight), return_when=asyncio.FIRST_COMPLETED)
+        await self.drain()
+        return self.stats
+
+    async def run_forever(self) -> None:
+        log.info("worker %s started (concurrency=%d)", self.worker_id, self.concurrency)
+        while not self._stop.is_set():
+            await asyncio.to_thread(self.store.reap_expired)
+            started = await self.run_once()
+            if started == 0:
+                try:
+                    await asyncio.wait_for(self._stop.wait(), timeout=self.poll_interval_s)
+                except asyncio.TimeoutError:
+                    pass
+        await self.drain()
+        log.info("worker %s stopped", self.worker_id)
+
+    def stop(self) -> None:
+        self._stop.set()
