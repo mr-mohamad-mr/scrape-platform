@@ -20,6 +20,26 @@ class JobStatus(str, enum.Enum):
         return self in (JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED)
 
 
+class ExtractRule(BaseModel):
+    """CSS-selector extraction rule applied to the fetched body."""
+
+    name: str = Field(min_length=1, max_length=64)
+    selector: str = Field(min_length=1, max_length=256)
+    attr: str | None = Field(default=None, description="Attribute to read; default is element text")
+    many: bool = False
+
+    @field_validator("selector")
+    @classmethod
+    def _selector_ok(cls, v: str) -> str:
+        from .extract import SelectorError, _parse_group
+        try:
+            for g in v.split(","):
+                _parse_group(g)
+        except SelectorError as exc:
+            raise ValueError(str(exc)) from exc
+        return v
+
+
 class JobSpec(BaseModel):
     """What the client asks the platform to scrape."""
 
@@ -31,6 +51,7 @@ class JobSpec(BaseModel):
     timeout_s: float = Field(default=20.0, gt=0, le=300)
     dedup_key: str | None = Field(default=None, max_length=256)
     tags: list[str] = Field(default_factory=list, max_length=20)
+    extract: list[ExtractRule] = Field(default_factory=list, max_length=50)
 
     @field_validator("method")
     @classmethod

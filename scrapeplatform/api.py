@@ -1,11 +1,12 @@
 """Results / control API (FastAPI)."""
 from __future__ import annotations
 
-from fastapi import FastAPI, HTTPException, Query, status
+from fastapi import FastAPI, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 
 from . import __version__
 from .models import Job, JobSpec, JobStatus, QueueStats, Result
+from .scheduler import Schedule, ScheduleCreate, ScheduleExistsError, Scheduler
 from .store import DuplicateJobError, JobStore
 
 
@@ -25,6 +26,8 @@ class BatchResponse(BaseModel):
 def create_app(store: JobStore) -> FastAPI:
     app = FastAPI(title="scrape-platform", version=__version__)
     app.state.store = store
+    scheduler = Scheduler(store)
+    app.state.scheduler = scheduler
 
     def _spec(req: EnqueueRequest) -> JobSpec:
         return JobSpec.model_validate(req.model_dump(exclude={"delay_s"}))
@@ -87,5 +90,51 @@ def create_app(store: JobStore) -> FastAPI:
     @app.get("/stats", response_model=QueueStats)
     def stats() -> QueueStats:
         return store.stats()
+
+    @app.get("/metrics")
+    def metrics() -> Response:
+        """Prometheus text exposition format."""
+        st = store.stats()
+        lines = ["# HELP scrape_jobs Jobs by status", "# TYPE scrape_jobs gauge"]
+        lines += [f'scrape_jobs{{status="{k}"}} {v}' for k, v in sorted(st.by_status.items())]
+        lines += ["# HELP scrape_results_total Stored results", "# TYPE scrape_results_total gauge",
+                  f"scrape_results_total {st.results}",
+                  "# HELP scrape_schedules Schedules by state", "# TYPE scrape_schedules gauge"]
+        scheds = scheduler.list()
+        lines += [f'scrape_schedules{{state="enabled"}} {sum(s.enabled for s in scheds)}',
+                  f'scrape_schedules{{state="paused"}} {sum(not s.enabled for s in scheds)}']
+        return Response("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
+
+    @app.post("/schedules", status_code=status.HTTP_201_CREATED, response_model=Schedule)
+    def create_schedule(req: ScheduleCreate) -> Schedule:
+        try:
+            return scheduler.create(req)
+        except ScheduleExistsError:
+            raise HTTPException(status.HTTP_409_CONFLICT, detail="schedule name already exists")
+
+    @app.get("/schedules", response_model=list[Schedule])
+    def list_schedules() -> list[Schedule]:
+        return scheduler.list()
+
+    @app.get("/schedules/{sid}", response_model=Schedule)
+    def get_schedule(sid: str) -> Schedule:
+        sch = scheduler.get(sid)
+        if not sch:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="schedule not found")
+        return sch
+
+    @app.post("/schedules/{sid}/{action}", response_model=Schedule)
+    def pause_resume(sid: str, action: str) -> Schedule:
+        if action not in ("pause", "resume"):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="unknown action")
+        sch = scheduler.set_enabled(sid, action == "resume")
+        if not sch:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="schedule not found")
+        return sch
+
+    @app.delete("/schedules/{sid}", status_code=status.HTTP_204_NO_CONTENT)
+    def delete_schedule(sid: str) -> None:
+        if not scheduler.delete(sid):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="schedule not found")
 
     return app

@@ -14,7 +14,12 @@ from dataclasses import dataclass, field
 
 from .backoff import BackoffPolicy, is_retryable_status
 from .fetcher import Fetcher, FetchError
+from urllib.parse import urlsplit
+
+from .extract import extract
 from .models import Lease
+from .ratelimit import DomainRateLimiter
+from .robots import RobotsCache
 from .store import JobStore, StaleLeaseError
 
 log = logging.getLogger("scrapeplatform.worker")
@@ -37,6 +42,8 @@ class Worker:
     lease_s: float = 60.0
     poll_interval_s: float = 0.5
     backoff: BackoffPolicy = field(default_factory=BackoffPolicy)
+    limiter: DomainRateLimiter | None = None
+    robots: RobotsCache | None = None
     worker_id: str = field(default_factory=lambda: f"{socket.gethostname()}-{uuid.uuid4().hex[:6]}")
     stats: WorkerStats = field(default_factory=WorkerStats)
 
@@ -52,6 +59,12 @@ class Worker:
         job, token = lease.job, lease.token
         self.stats.processed += 1
         try:
+            url = str(job.spec.url)
+            if self.robots is not None and not await self.robots.allowed(url):
+                await self._fail(lease, "blocked by robots.txt", retryable=False)
+                return
+            if self.limiter is not None:
+                await self.limiter.acquire(urlsplit(url).netloc)
             try:
                 fetched = await self.fetcher.fetch(job.spec)
             except FetchError as exc:
@@ -66,7 +79,10 @@ class Worker:
                 await self._fail(lease, f"HTTP {fetched.status_code}",
                                  retryable=is_retryable_status(fetched.status_code))
                 return
-            await asyncio.to_thread(self.store.complete, job.id, token, fetched, self.worker_id)
+            meta: dict = {}
+            if job.spec.extract:
+                meta["extracted"] = extract(fetched.body, job.spec.extract)
+            await asyncio.to_thread(self.store.complete, job.id, token, fetched, self.worker_id, meta)
             self.stats.succeeded += 1
         except StaleLeaseError:
             # Lease expired and job was reclaimed or cancelled: drop our result.

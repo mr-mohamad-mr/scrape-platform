@@ -5,8 +5,8 @@ One stage per day. Each stage ends with tests actually run and green.
 
 ## Status
 - [x] Stage 1 — architecture + backend core (2026-11-23) — 54 tests passed
-- [ ] Stage 2 — key feature layer  ← NEXT
-- [ ] Stage 3 — frontend (monitoring dashboard)
+- [x] Stage 2 — key feature layer (2026-11-25) — 100 tests passed (54 + 46 new)
+- [ ] Stage 3 — frontend (monitoring dashboard)  ← NEXT
 - [ ] Stage 4 — final pass + publication (public repo mr-mohamad-mr/scrape-platform, CV entry, profile README featured)
 
 ## Stage 1 — 2026-11-23
@@ -26,3 +26,18 @@ Notes for stage 2:
 - Add `proxy.py` (ProxyPool: round-robin, failure count → cool-down, health), plug into HttpxFetcher per request.
 - Per-domain rate limiter (token bucket) in worker; robots.txt cache; CSS-selector extraction rules on JobSpec (selectolax or stdlib html.parser — free libs only); /metrics endpoint.
 - Remove fastapi TestClient deprecation warning only if harmless (it's from starlette, not our code).
+
+## Stage 2 — 2026-11-25
+Escrow repo was public by then, so the stage ran.
+Built:
+- `scheduler.py`: interval + 5-field cron (lists/ranges/steps, dom-or-dow rule), `schedules` table in the same SQLite DB, CAS claim on next_run_at (multi-scheduler safe), no catch-up storm, skip (not stack) while previous run active, pause/resume/delete.
+- `proxy.py`: ProxyPool round-robin, consecutive-failure cool-down, health(). `fetcher.py` plugs it in per request (one httpx client per proxy; 407 or network error = failure); result meta records proxy.
+- `ratelimit.py`: per-domain token bucket (injectable clock/sleep), queues concurrent callers.
+- `robots.py`: cached robots.txt (4xx allow, 5xx/error block); worker fails blocked jobs permanently.
+- `extract.py`: dependency-free CSS selectors (tag/#id/.class/[attr(=v)]/descendant/child/groups) on html.parser; `JobSpec.extract` rules → `result.meta.extracted`; selectors validated at enqueue (422).
+- API: /schedules CRUD + pause/resume, /metrics (Prometheus text). CLI: `scheduler` role, `--proxy`, `--rate/--burst`, `--respect-robots`.
+Tests: `python -m pytest -q` → **100 passed** (6 consecutive green runs). Bug found by tests: `#` in re.X selector tokenizer was a comment.
+
+Notes for stage 3:
+- Dashboard: static HTML/JS (no build step) served by the API at /dashboard; polls /stats, /jobs, /schedules, /metrics. Need a `GET /proxies`-style health endpoint only if workers share state (currently pool is per-worker process; skip or show in worker heartbeat).
+- Consider worker heartbeat table for the dashboard's worker panel.
