@@ -108,3 +108,31 @@ class QueueStats(BaseModel):
     by_status: dict[str, int]
     total: int
     results: int
+
+
+class WorkerInfo(BaseModel):
+    id: str
+    started_at: datetime
+    last_seen: datetime
+    alive: bool
+    stopped: bool
+    concurrency: int
+    inflight: int
+    processed: int
+    succeeded: int
+    retried: int
+    failed: int
+    stale: int
+
+
+class TimeBucket(BaseModel):
+    t: datetime
+    succeeded: int
+    failed: int
+
+
+class Timeseries(BaseModel):
+    minutes: int
+    buckets: list[TimeBucket]
+    latency_p50_ms: float | None = None
+    latency_p95_ms: float | None = None

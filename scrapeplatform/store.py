@@ -25,7 +25,8 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
-from .models import FetchResult, Job, JobSpec, JobStatus, Lease, QueueStats, Result
+from .models import (FetchResult, Job, JobSpec, JobStatus, Lease, QueueStats, Result,
+                     TimeBucket, Timeseries, WorkerInfo)
 
 Clock = Callable[[], datetime]
 
@@ -84,6 +85,20 @@ CREATE TABLE IF NOT EXISTS results (
     worker_id      TEXT NOT NULL,
     meta           TEXT NOT NULL,
     created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_results_created ON results(created_at);
+CREATE TABLE IF NOT EXISTS workers (
+    id          TEXT PRIMARY KEY,
+    started_at  TEXT NOT NULL,
+    last_seen   TEXT NOT NULL,
+    concurrency INTEGER NOT NULL,
+    inflight    INTEGER NOT NULL DEFAULT 0,
+    processed   INTEGER NOT NULL DEFAULT 0,
+    succeeded   INTEGER NOT NULL DEFAULT 0,
+    retried     INTEGER NOT NULL DEFAULT 0,
+    failed      INTEGER NOT NULL DEFAULT 0,
+    stale       INTEGER NOT NULL DEFAULT 0,
+    stopped     INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -294,11 +309,19 @@ class JobStore:
             r = self._db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         return self._row_to_job(r) if r else None
 
-    def list_jobs(self, status: JobStatus | None = None, limit: int = 50, offset: int = 0) -> list[Job]:
-        q, args = "SELECT * FROM jobs", []
+    def list_jobs(self, status: JobStatus | None = None, limit: int = 50, offset: int = 0,
+                  search: str | None = None) -> list[Job]:
+        where, args = [], []
         if status:
-            q += " WHERE status=?"
+            where.append("status=?")
             args.append(status.value)
+        if search:
+            # substring match on the URL (and tags) stored in the spec JSON; LIKE wildcards escaped
+            esc = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            where.append("(json_extract(spec,'$.url') LIKE ? ESCAPE '\\' "
+                         "OR json_extract(spec,'$.tags') LIKE ? ESCAPE '\\')")
+            args += [f"%{esc}%", f"%{esc}%"]
+        q = "SELECT * FROM jobs" + (" WHERE " + " AND ".join(where) if where else "")
         q += " ORDER BY created_at DESC, id LIMIT ? OFFSET ?"
         args += [limit, offset]
         with self._lock:
@@ -324,3 +347,81 @@ class JobStore:
         by = {s.value: 0 for s in JobStatus}
         by.update({r["status"]: r["c"] for r in rows})
         return QueueStats(by_status=by, total=sum(by.values()), results=n_res)
+
+    # ---------------------------------------------------------------- workers
+    def heartbeat(self, worker_id: str, *, concurrency: int, inflight: int, processed: int,
+                  succeeded: int, retried: int, failed: int, stale: int, stopped: bool = False) -> None:
+        """Upsert a worker's liveness + counters (workers call this periodically)."""
+        now = _iso(self._clock())
+        with self._tx() as db:
+            db.execute(
+                """INSERT INTO workers (id, started_at, last_seen, concurrency, inflight, processed,
+                       succeeded, retried, failed, stale, stopped)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen,
+                       concurrency=excluded.concurrency, inflight=excluded.inflight,
+                       processed=excluded.processed, succeeded=excluded.succeeded,
+                       retried=excluded.retried, failed=excluded.failed, stale=excluded.stale,
+                       stopped=excluded.stopped""",
+                (worker_id, now, now, concurrency, inflight, processed, succeeded, retried,
+                 failed, stale, int(stopped)),
+            )
+
+    def list_workers(self, alive_within_s: float = 30.0, include_gone_s: float = 3600.0) -> list[WorkerInfo]:
+        """Workers seen within ``include_gone_s``; ``alive`` if seen within ``alive_within_s``."""
+        now = self._clock()
+        cutoff = _iso(now - timedelta(seconds=include_gone_s))
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM workers WHERE last_seen >= ? ORDER BY started_at, id", (cutoff,)).fetchall()
+        out = []
+        for r in rows:
+            last = _dt(r["last_seen"])
+            alive = not r["stopped"] and (now - last).total_seconds() <= alive_within_s
+            out.append(WorkerInfo(
+                id=r["id"], started_at=_dt(r["started_at"]), last_seen=last, alive=alive,
+                stopped=bool(r["stopped"]), concurrency=r["concurrency"], inflight=r["inflight"],
+                processed=r["processed"], succeeded=r["succeeded"], retried=r["retried"],
+                failed=r["failed"], stale=r["stale"]))
+        return out
+
+    # ------------------------------------------------------------- timeseries
+    def timeseries(self, minutes: int = 60) -> Timeseries:
+        """Per-minute successes / failures and latency percentiles over the window."""
+        if minutes < 1:
+            raise ValueError("minutes must be >= 1")
+        now = self._clock().astimezone(timezone.utc).replace(second=0, microsecond=0)
+        start = now - timedelta(minutes=minutes - 1)
+        lo = _iso(start)
+        with self._lock:
+            ok = self._db.execute(
+                "SELECT created_at, elapsed_ms FROM results WHERE created_at >= ?", (lo,)).fetchall()
+            bad = self._db.execute(
+                "SELECT updated_at FROM jobs WHERE status='failed' AND updated_at >= ?", (lo,)).fetchall()
+        buckets = {start + timedelta(minutes=i): [0, 0] for i in range(minutes)}
+
+        def key(s: str) -> datetime:
+            return _dt(s).astimezone(timezone.utc).replace(second=0, microsecond=0)
+
+        lat = []
+        for r in ok:
+            k = key(r["created_at"])
+            if k in buckets:
+                buckets[k][0] += 1
+                lat.append(r["elapsed_ms"])
+        for r in bad:
+            k = key(r["updated_at"])
+            if k in buckets:
+                buckets[k][1] += 1
+        lat.sort()
+
+        def pct(p: float) -> float | None:
+            if not lat:
+                return None
+            return lat[min(len(lat) - 1, max(0, round(p * (len(lat) - 1))))]
+
+        return Timeseries(
+            minutes=minutes,
+            buckets=[TimeBucket(t=t, succeeded=v[0], failed=v[1]) for t, v in buckets.items()],
+            latency_p50_ms=pct(0.5), latency_p95_ms=pct(0.95),
+        )

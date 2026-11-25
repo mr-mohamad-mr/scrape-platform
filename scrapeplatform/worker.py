@@ -41,6 +41,7 @@ class Worker:
     concurrency: int = 8
     lease_s: float = 60.0
     poll_interval_s: float = 0.5
+    heartbeat_s: float = 5.0
     backoff: BackoffPolicy = field(default_factory=BackoffPolicy)
     limiter: DomainRateLimiter | None = None
     robots: RobotsCache | None = None
@@ -100,6 +101,20 @@ class Worker:
         else:
             self.stats.failed += 1
 
+    # ------------------------------------------------------------- heartbeat
+    def _beat(self, stopped: bool = False) -> None:
+        st = self.stats
+        self.store.heartbeat(self.worker_id, concurrency=self.concurrency, inflight=len(self._inflight),
+                             processed=st.processed, succeeded=st.succeeded, retried=st.retried,
+                             failed=st.failed, stale=st.stale, stopped=stopped)
+
+    async def heartbeat(self, stopped: bool = False) -> None:
+        """Publish liveness + counters for the dashboard. Never fails the worker."""
+        try:
+            await asyncio.to_thread(self._beat, stopped)
+        except Exception:  # monitoring must not take the worker down
+            log.exception("heartbeat failed for %s", self.worker_id)
+
     # ------------------------------------------------------------------ loop
     async def run_once(self) -> int:
         """Lease as many jobs as there are free slots and start them. Returns count."""
@@ -130,11 +145,17 @@ class Worker:
             if self._inflight:
                 await asyncio.wait(list(self._inflight), return_when=asyncio.FIRST_COMPLETED)
         await self.drain()
+        await self.heartbeat()
         return self.stats
 
     async def run_forever(self) -> None:
         log.info("worker %s started (concurrency=%d)", self.worker_id, self.concurrency)
+        loop = asyncio.get_running_loop()
+        next_beat = 0.0
         while not self._stop.is_set():
+            if loop.time() >= next_beat:
+                await self.heartbeat()
+                next_beat = loop.time() + self.heartbeat_s
             await asyncio.to_thread(self.store.reap_expired)
             started = await self.run_once()
             if started == 0:
@@ -143,6 +164,7 @@ class Worker:
                 except asyncio.TimeoutError:
                     pass
         await self.drain()
+        await self.heartbeat(stopped=True)
         log.info("worker %s stopped", self.worker_id)
 
     def stop(self) -> None:

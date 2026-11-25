@@ -1,11 +1,15 @@
 """Results / control API (FastAPI)."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import FastAPI, HTTPException, Query, Response, status
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
-from .models import Job, JobSpec, JobStatus, QueueStats, Result
+from .models import Job, JobSpec, JobStatus, QueueStats, Result, Timeseries, WorkerInfo
 from .scheduler import Schedule, ScheduleCreate, ScheduleExistsError, Scheduler
 from .store import DuplicateJobError, JobStore
 
@@ -32,6 +36,10 @@ def create_app(store: JobStore) -> FastAPI:
     def _spec(req: EnqueueRequest) -> JobSpec:
         return JobSpec.model_validate(req.model_dump(exclude={"delay_s"}))
 
+    @app.get("/", include_in_schema=False)
+    def root() -> RedirectResponse:
+        return RedirectResponse("/dashboard/")
+
     @app.get("/healthz")
     def healthz() -> dict:
         return {"status": "ok", "version": __version__}
@@ -57,8 +65,9 @@ def create_app(store: JobStore) -> FastAPI:
     @app.get("/jobs", response_model=list[Job])
     def list_jobs(status_: JobStatus | None = Query(default=None, alias="status"),
                   limit: int = Query(default=50, ge=1, le=500),
-                  offset: int = Query(default=0, ge=0)) -> list[Job]:
-        return store.list_jobs(status_, limit, offset)
+                  offset: int = Query(default=0, ge=0),
+                  q: str | None = Query(default=None, max_length=200)) -> list[Job]:
+        return store.list_jobs(status_, limit, offset, search=q or None)
 
     @app.get("/jobs/{job_id}", response_model=Job)
     def get_job(job_id: str) -> Job:
@@ -91,6 +100,14 @@ def create_app(store: JobStore) -> FastAPI:
     def stats() -> QueueStats:
         return store.stats()
 
+    @app.get("/stats/timeseries", response_model=Timeseries)
+    def timeseries(minutes: int = Query(default=60, ge=1, le=1440)) -> Timeseries:
+        return store.timeseries(minutes)
+
+    @app.get("/workers", response_model=list[WorkerInfo])
+    def workers(alive_within_s: float = Query(default=30.0, gt=0, le=3600)) -> list[WorkerInfo]:
+        return store.list_workers(alive_within_s=alive_within_s)
+
     @app.get("/metrics")
     def metrics() -> Response:
         """Prometheus text exposition format."""
@@ -103,6 +120,10 @@ def create_app(store: JobStore) -> FastAPI:
         scheds = scheduler.list()
         lines += [f'scrape_schedules{{state="enabled"}} {sum(s.enabled for s in scheds)}',
                   f'scrape_schedules{{state="paused"}} {sum(not s.enabled for s in scheds)}']
+        ws = store.list_workers()
+        lines += ["# HELP scrape_workers_alive Workers with a recent heartbeat",
+                  "# TYPE scrape_workers_alive gauge",
+                  f"scrape_workers_alive {sum(w.alive for w in ws)}"]
         return Response("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
     @app.post("/schedules", status_code=status.HTTP_201_CREATED, response_model=Schedule)
@@ -137,4 +158,8 @@ def create_app(store: JobStore) -> FastAPI:
         if not scheduler.delete(sid):
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="schedule not found")
 
+    app.mount("/dashboard", StaticFiles(directory=DASHBOARD_DIR, html=True), name="dashboard")
     return app
+
+
+DASHBOARD_DIR = Path(__file__).parent / "dashboard"

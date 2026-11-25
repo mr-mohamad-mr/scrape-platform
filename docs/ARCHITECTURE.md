@@ -8,7 +8,7 @@
                   ▲                           lease / complete / fail
                   │ /stats                              │
             ┌─────┴──────┐                 ┌────────────▼───────────┐
-            │ Dashboard  │ (stage 3)       │ Worker × N processes   │
+            │ Dashboard  │ /dashboard/     │ Worker × N processes   │
             └────────────┘                 │  async, C jobs each     │
                                            │  Fetcher ─▶ ProxyPool   │ (stage 2)
             ┌────────────┐  enqueue due    └────────────────────────┘
@@ -26,7 +26,15 @@
 | `fetcher.py` | `Fetcher` protocol and `HttpxFetcher` (injectable transport, body cap, network errors → `FetchError`). |
 | `backoff.py` | Capped exponential backoff with full jitter; retryable status set (408/425/429/5xx). |
 | `api.py` | FastAPI app: enqueue (single/batch), get/list/cancel jobs, fetch results, stats, health. |
-| `cli.py` | `api` and `worker` entry points. |
+| `cli.py` | `api`, `worker` and `scheduler` entry points. |
+| `dashboard/` | Monitoring UI (static HTML + ES modules, no build step), served by the API at `/dashboard/`. `lib.js` holds pure helpers tested with `node --test`; `app.js` renders with `textContent` only. |
+
+## Monitoring (stage 3)
+
+* **Worker heartbeats.** Each worker upserts a row in `workers` every `heartbeat_s` (5 s) with its concurrency, in-flight count and counters, and a final row marked `stopped` on graceful shutdown. A worker is *alive* if seen within 30 s; silent ones show as *lost*, so a crashed process is visible without any extra infrastructure. Heartbeat errors are logged and never stop the worker.
+* **`GET /workers`**, **`GET /stats/timeseries?minutes=N`** (per-minute succeeded/failed buckets plus p50/p95 fetch latency), **`GET /jobs?q=`** (URL/tag substring search with LIKE wildcards escaped), and `scrape_workers_alive` in `/metrics`.
+* **Dashboard.** KPI tiles (queue by status, success rate, live workers, used/total capacity), a 60-minute throughput sparkline, workers table, searchable/filterable/paged jobs table with cancel, a job drawer (spec, error, result, extracted fields, body preview), a new-job form that can also create interval/cron schedules with extraction rules, and schedule pause/resume/delete. Polls every 5 s (configurable, paused when the tab is hidden). The API base is resolved relative to the page, so it also works behind a path prefix.
+* **Untrusted data.** Scraped URLs, errors and bodies are rendered as text only; a test fails the build if `innerHTML`/`insertAdjacentHTML`/`eval` appear in the UI code.
 
 ## Job lifecycle
 
@@ -50,6 +58,6 @@ queued|running ──cancel──▶ cancelled
 ## Roadmap
 
 1. Architecture + backend core (queue, workers, API) — done.
-2. Key features: cron/interval scheduler, proxy rotation with health and cool-down, per-domain rate limiting, robots.txt respect, CSS-selector extraction, Prometheus-style metrics.
-3. Frontend: monitoring dashboard.
+2. Key features (done): cron/interval scheduler, proxy rotation with health and cool-down, per-domain rate limiting, robots.txt respect, CSS-selector extraction, Prometheus-style metrics.
+3. Frontend: monitoring dashboard — done.
 4. Final pass: full tests, demo data, Docker Compose, README, publication.

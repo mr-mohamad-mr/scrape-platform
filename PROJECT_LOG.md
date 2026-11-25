@@ -1,13 +1,13 @@
 # PROJECT_LOG — scrape-platform (flagship 4)
 
 Stages: (1) architecture + backend core · (2) key feature layer · (3) frontend · (4) final pass: full tests, demo data, Docker, final README, publication.
-One stage per day. Each stage ends with tests actually run and green.
+Up to two stages per day (Mamad, 2026-11-25; daily task runs 09:00 and 17:00 Tehran). Each stage ends with tests actually run and green.
 
 ## Status
 - [x] Stage 1 — architecture + backend core (2026-11-23) — 54 tests passed
 - [x] Stage 2 — key feature layer (2026-11-25) — 100 tests passed (54 + 46 new)
-- [ ] Stage 3 — frontend (monitoring dashboard)  ← NEXT
-- [ ] Stage 4 — final pass + publication (public repo mr-mohamad-mr/scrape-platform, CV entry, profile README featured)
+- [x] Stage 3 — frontend (monitoring dashboard) (2026-11-25) — 125 pytest + 13 node tests passed
+- [ ] Stage 4 — final pass + publication (public repo mr-mohamad-mr/scrape-platform, CV entry, profile README featured)  ← NEXT
 
 ## Stage 1 — 2026-11-23
 Built (Python 3.12, FastAPI, pydantic v2, httpx, SQLite WAL):
@@ -41,3 +41,18 @@ Tests: `python -m pytest -q` → **100 passed** (6 consecutive green runs). Bug 
 Notes for stage 3:
 - Dashboard: static HTML/JS (no build step) served by the API at /dashboard; polls /stats, /jobs, /schedules, /metrics. Need a `GET /proxies`-style health endpoint only if workers share state (currently pool is per-worker process; skip or show in worker heartbeat).
 - Consider worker heartbeat table for the dashboard's worker panel.
+
+## Stage 3 — 2026-11-25 (evening, started on Mamad's request)
+Built:
+- Worker heartbeats: `workers` table, `JobStore.heartbeat/list_workers` (alive / lost / stopped), `Worker.heartbeat()` every 5 s in `run_forever`, final `stopped` beat on shutdown; failures never crash the worker.
+- `JobStore.timeseries(minutes)`: per-minute succeeded/failed + p50/p95 latency. `list_jobs(search=)` URL/tag substring with LIKE wildcards escaped.
+- API: `GET /workers`, `GET /stats/timeseries`, `GET /jobs?q=`, `scrape_workers_alive` metric, `/` → `/dashboard/`, static mount.
+- `scrapeplatform/dashboard/`: index.html, style.css (dark/light), lib.js (pure helpers), app.js (polling UI; KPIs, sparkline, workers, jobs search/filter/paging/cancel, job drawer with result + extracted data, new job / schedule form with extract-rule parser, schedule pause/resume/delete). No build step, no JS deps, textContent only.
+- pyproject: setuptools build-system + package-data for dashboard assets.
+Tests: `python -m pytest -q` → **125 passed** (100 + 25 new in tests/test_dashboard_api.py), 6 consecutive green runs. `node --test tests/js/*.test.mjs` → **13 passed**. Bug found by tests: extract-rule parser accepted "a = @href" as a selector.
+Live smoke (real processes): API + 1 worker + local http.server, 6 jobs → 5 succeeded, 1 expected 404 failure; /workers alive with counters; timeseries bucket 5; extracted title correct; `/` 307 → /dashboard/ 200.
+No headless browser available in the sandbox, so the UI was not rendered in a browser; element IDs and API calls are covered by tests.
+
+Notes for stage 4:
+- Dockerfile + docker-compose (api, scheduler, 2 workers, demo target site), demo data seeding script, final README with screenshots (render dashboard in a browser then), full test pass incl. node tests, then publish per rules.
+- Note sandbox HTTPS_PROXY: set NO_PROXY for local targets in smoke tests.

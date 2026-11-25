@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>scrape-platform · dashboard</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <h1>scrape-platform</h1>
+    <span id="version" class="muted"></span>
+    <span id="conn" class="conn conn-unknown" title="API connection">connecting…</span>
+    <div class="spacer"></div>
+    <label class="inline">refresh
+      <select id="refresh-every">
+        <option value="2000">2s</option>
+        <option value="5000" selected>5s</option>
+        <option value="15000">15s</option>
+        <option value="0">paused</option>
+      </select>
+    </label>
+    <span id="updated" class="muted"></span>
+  </header>
+
+  <main>
+    <section class="kpis" id="kpis" aria-label="Queue overview"></section>
+
+    <section class="card" aria-labelledby="h-throughput">
+      <div class="card-head">
+        <h2 id="h-throughput">Throughput</h2>
+        <span class="muted">last 60 minutes, per minute</span>
+        <div class="spacer"></div>
+        <span id="latency" class="muted"></span>
+      </div>
+      <svg id="spark" class="spark" viewBox="0 0 600 80" preserveAspectRatio="none" role="img"
+           aria-label="Succeeded and failed jobs per minute">
+        <path id="spark-ok" class="spark-ok" d=""></path>
+        <path id="spark-bad" class="spark-bad" d=""></path>
+      </svg>
+      <div class="legend"><span class="dot dot-ok"></span>succeeded <span class="dot dot-bad"></span>failed</div>
+    </section>
+
+    <div class="grid2">
+      <section class="card" aria-labelledby="h-workers">
+        <div class="card-head"><h2 id="h-workers">Workers</h2><span id="workers-count" class="muted"></span></div>
+        <table class="tbl">
+          <thead><tr><th>Worker</th><th>State</th><th>In flight</th><th>Done</th><th>Failed</th><th>Last seen</th></tr></thead>
+          <tbody id="workers"></tbody>
+        </table>
+      </section>
+
+      <section class="card" aria-labelledby="h-new">
+        <div class="card-head"><h2 id="h-new">New job</h2></div>
+        <form id="new-job" class="form" autocomplete="off">
+          <label>URL <input name="url" type="url" required placeholder="https://example.com/page"></label>
+          <div class="row">
+            <label>Priority <input name="priority" type="number" min="-100" max="100" value="0"></label>
+            <label>Max attempts <input name="max_attempts" type="number" min="1" max="20" value="3"></label>
+            <label>Schedule
+              <select name="kind">
+                <option value="once">run once</option>
+                <option value="interval">every N seconds</option>
+                <option value="cron">cron</option>
+              </select>
+            </label>
+            <label class="sched-field" hidden>Every / cron <input name="cadence" placeholder="300 or */5 * * * *"></label>
+          </div>
+          <label class="sched-field" hidden>Schedule name <input name="sched_name" maxlength="100"></label>
+          <label>Extract rules <span class="muted">(one per line: <code>title = h1</code>, <code>links[] = a @href</code>)</span>
+            <textarea name="rules" rows="3" spellcheck="false"></textarea></label>
+          <div class="row"><button type="submit">Submit</button><span id="form-msg" class="msg" role="status"></span></div>
+        </form>
+      </section>
+    </div>
+
+    <section class="card" aria-labelledby="h-jobs">
+      <div class="card-head">
+        <h2 id="h-jobs">Jobs</h2>
+        <div class="spacer"></div>
+        <input id="search" type="search" placeholder="filter by URL or tag" maxlength="200">
+        <select id="status-filter" aria-label="Status filter"><option value="">all statuses</option></select>
+      </div>
+      <table class="tbl">
+        <thead><tr><th>Status</th><th>URL</th><th>Prio</th><th>Attempts</th><th>Updated</th><th>Error</th><th></th></tr></thead>
+        <tbody id="jobs"></tbody>
+      </table>
+      <div class="pager">
+        <button id="prev" type="button">‹ Prev</button><span id="page" class="muted"></span><button id="next" type="button">Next ›</button>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="h-sched">
+      <div class="card-head"><h2 id="h-sched">Schedules</h2></div>
+      <table class="tbl">
+        <thead><tr><th>Name</th><th>Cadence</th><th>URL</th><th>Next run</th><th>Runs</th><th>Skipped</th><th></th></tr></thead>
+        <tbody id="schedules"></tbody>
+      </table>
+    </section>
+  </main>
+
+  <dialog id="detail">
+    <div class="card-head"><h2>Job <span id="d-id" class="mono"></span></h2><div class="spacer"></div>
+      <button type="button" id="d-close" aria-label="Close">✕</button></div>
+    <div id="d-body"></div>
+  </dialog>
+</body>
+</html>
