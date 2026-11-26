@@ -61,3 +61,5 @@ Notes for stage 4:
 Added Dockerfile, docker-compose.yml (api, scheduler, 2 workers, demo-site, seed), demo/site.py (stdlib target), demo/seed.py (idempotent), final README, .gitignore/.dockerignore, tests/test_demo.py (3 tests incl. end-to-end vs real local server).
 Tests: 128 pytest passed (3 runs green), 13 node passed. Live native smoke: 7 succeeded, 1 expected 404 failure, schedules fired.
 Docker not available in sandbox: images NOT built (stated in README).
+
+Publication: BLOCKED 2026-11-26 — Hark's GitHub connector has no repo-create endpoint (repo_get 404 on mr-mohamad-mr/scrape-platform). Needs the empty public repo created by Mamad (or via browser), then: git remote add, push, verify via contents_get, CV entry, profile README featured entry, cancel task. Local commit 5d85605 is ready.
