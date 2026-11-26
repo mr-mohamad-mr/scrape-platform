@@ -1,0 +1,30 @@
+# docker compose up --build  ->  dashboard at http://localhost:8000/dashboard/
+x-common: &common
+  build: .
+  volumes: ["data:/data"]
+services:
+  api:
+    <<: *common
+    command: ["api"]
+    ports: ["8000:8000"]
+  scheduler:
+    <<: *common
+    command: ["scheduler"]
+    depends_on: [api]
+  worker:
+    <<: *common
+    command: ["worker", "--concurrency", "8", "--rate", "5", "--burst", "5", "--respect-robots"]
+    depends_on: [api]
+    deploy: { replicas: 2 }
+  demo-site:
+    <<: *common
+    entrypoint: ["python", "/app/demo/site.py"]
+    command: ["--port", "9000"]
+  seed:
+    <<: *common
+    entrypoint: ["python", "/app/demo/seed.py"]
+    command: ["--api", "http://api:8000", "--target", "http://demo-site:9000"]
+    depends_on: [api, demo-site]
+    restart: "no"
+volumes:
+  data:

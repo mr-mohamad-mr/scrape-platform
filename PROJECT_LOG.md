@@ -7,7 +7,7 @@ Up to two stages per day (Mamad, 2026-11-25; daily task runs 09:00 and 17:00 Teh
 - [x] Stage 1 — architecture + backend core (2026-11-23) — 54 tests passed
 - [x] Stage 2 — key feature layer (2026-11-25) — 100 tests passed (54 + 46 new)
 - [x] Stage 3 — frontend (monitoring dashboard) (2026-11-25) — 125 pytest + 13 node tests passed
-- [ ] Stage 4 — final pass + publication (public repo mr-mohamad-mr/scrape-platform, CV entry, profile README featured)  ← NEXT
+- [x] Stage 4 — final pass (2026-11-26) — 128 pytest + 13 node passed; publication steps below
 
 ## Stage 1 — 2026-11-23
 Built (Python 3.12, FastAPI, pydantic v2, httpx, SQLite WAL):
@@ -56,3 +56,8 @@ No headless browser available in the sandbox, so the UI was not rendered in a br
 Notes for stage 4:
 - Dockerfile + docker-compose (api, scheduler, 2 workers, demo target site), demo data seeding script, final README with screenshots (render dashboard in a browser then), full test pass incl. node tests, then publish per rules.
 - Note sandbox HTTPS_PROXY: set NO_PROXY for local targets in smoke tests.
+
+## Stage 4 — 2026-11-26
+Added Dockerfile, docker-compose.yml (api, scheduler, 2 workers, demo-site, seed), demo/site.py (stdlib target), demo/seed.py (idempotent), final README, .gitignore/.dockerignore, tests/test_demo.py (3 tests incl. end-to-end vs real local server).
+Tests: 128 pytest passed (3 runs green), 13 node passed. Live native smoke: 7 succeeded, 1 expected 404 failure, schedules fired.
+Docker not available in sandbox: images NOT built (stated in README).
