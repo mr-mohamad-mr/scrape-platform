@@ -1,5 +1,7 @@
 # scrape-platform
 
+[![CI](https://github.com/mr-mohamad-mr/scrape-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/mr-mohamad-mr/scrape-platform/actions/workflows/ci.yml)
+
 A distributed web-scraping platform you can run on a laptop: a durable job queue, parallel async workers, interval/cron scheduling, proxy rotation, a results API and a live monitoring dashboard. Python 3.11+, FastAPI, pydantic v2, httpx, SQLite (WAL). No paid services, no JS build step.
 
 ## Features
