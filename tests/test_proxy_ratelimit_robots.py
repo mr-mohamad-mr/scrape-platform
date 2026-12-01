@@ -149,3 +149,41 @@ async def test_robots_404_allows_5xx_and_errors_block():
     assert await RobotsCache(_robots_fetcher(404)).allowed("https://s.test/x")
     assert not await RobotsCache(_robots_fetcher(503)).allowed("https://s.test/x")
     assert not await RobotsCache(_robots_fetcher(200, exc=httpx.ConnectError("x"))).allowed("https://s.test/x")
+
+
+async def test_fetcher_routes_through_real_http_proxy_and_closes_clients():
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    seen = []
+
+    class FakeProxy(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            seen.append(self.path)  # a forward proxy receives the absolute URI
+            data = b"via-proxy"
+            self.send_response(200)
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeProxy)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        proxy_url = f"http://127.0.0.1:{srv.server_port}"
+        pool = ProxyPool([proxy_url])
+        f = HttpxFetcher(proxies=pool)
+        r = await f.fetch(JobSpec(url="http://origin.invalid/page"))
+        assert r.status_code == 200 and r.body == "via-proxy" and r.proxy == proxy_url
+        assert seen == ["http://origin.invalid/page"]
+        assert list(f._proxy_clients) == [proxy_url]
+        # a second fetch reuses the per-proxy client
+        await f.fetch(JobSpec(url="http://origin.invalid/page"))
+        assert len(f._proxy_clients) == 1
+        await f.aclose()
+        assert all(c.is_closed for c in f._proxy_clients.values())
+        assert pool.health()[0]["ok"] == 2
+    finally:
+        srv.shutdown()
