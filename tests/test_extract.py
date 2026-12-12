@@ -59,3 +59,21 @@ def test_bad_selectors_rejected(bad):
     with pytest.raises((SelectorError, ValidationError)):
         _parse_group(bad)
         ExtractRule(name="x", selector=bad)
+
+
+def test_selector_starting_with_combinator_is_rejected():
+    with pytest.raises(SelectorError):
+        select(parse_html(HTML), "> li")
+
+
+def test_self_closing_tags_do_not_swallow_following_siblings():
+    root = parse_html("<div><img src='a.png'/><span>after</span><br/><b>end</b></div>")
+    assert [n.text() for n in select(root, "div > span")] == ["after"]
+    assert [n.attrs["src"] for n in select(root, "img")] == ["a.png"]
+    assert [n.text() for n in select(root, "div > b")] == ["end"]
+
+
+def test_descendant_combinator_matches_through_non_adjacent_ancestors():
+    root = parse_html("<section class='s'><div><p><a href='/x'>deep</a></p></div></section><a href='/y'>top</a>")
+    assert [n.text() for n in select(root, "section a")] == ["deep"]
+    assert [n.text() for n in select(root, "section > a")] == []

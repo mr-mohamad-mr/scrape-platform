@@ -191,3 +191,10 @@ def test_persists_across_reopen(tmp_path):
     s2 = JobStore(path)
     assert s2.get(job.id).status is JobStatus.QUEUED
     s2.close()
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_lease_with_non_positive_limit_returns_nothing_and_leaves_job_queued(store, limit):
+    job = store.enqueue(spec())
+    assert store.lease("w1", limit=limit) == []
+    assert store.get(job.id).status is JobStatus.QUEUED and store.get(job.id).attempts == 0

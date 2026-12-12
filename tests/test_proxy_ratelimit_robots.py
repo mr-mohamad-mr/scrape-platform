@@ -187,3 +187,24 @@ async def test_fetcher_routes_through_real_http_proxy_and_closes_clients():
         assert pool.health()[0]["ok"] == 2
     finally:
         srv.shutdown()
+
+
+def test_proxy_reports_for_unknown_proxy_raise_keyerror():
+    p = ProxyPool(["http://a"])
+    with pytest.raises(KeyError):
+        p.report_failure("http://nope")
+    with pytest.raises(KeyError):
+        p.report_success("http://nope")
+
+
+async def test_transport_error_counts_against_the_proxy_and_raises_fetch_error():
+    from scrapeplatform.fetcher import FetchError
+
+    def handler(req):
+        raise httpx.ConnectError("refused")
+
+    pool = ProxyPool(["http://p1"], max_failures=1, cooldown_s=60)
+    f = HttpxFetcher(transport=httpx.MockTransport(handler), proxies=pool)
+    with pytest.raises(FetchError, match="ConnectError"):
+        await f.fetch(JobSpec(url="https://s.test/boom"))
+    assert pool.health()[0]["failed"] == 1 and pool.health()[0]["healthy"] is False

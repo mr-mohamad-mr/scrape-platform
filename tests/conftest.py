@@ -28,3 +28,11 @@ def store(clock: FakeClock):
     s = JobStore(":memory:", clock=clock)
     yield s
     s.close()
+
+
+@pytest.fixture(autouse=True)
+def _loopback_bypasses_env_proxy(monkeypatch):
+    """Keep local-server tests hermetic: httpx honours HTTP(S)_PROXY, which would
+    otherwise route 127.0.0.1 test servers through a corporate/CI proxy."""
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
