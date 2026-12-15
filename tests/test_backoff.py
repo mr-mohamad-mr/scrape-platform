@@ -31,3 +31,9 @@ def test_attempt_must_be_positive():
 @pytest.mark.parametrize("code,expected", [(429, True), (503, True), (500, True), (404, False), (403, False), (400, False)])
 def test_retryable_status(code, expected):
     assert is_retryable_status(code) is expected
+
+
+def test_huge_attempt_does_not_overflow():
+    p = BackoffPolicy(base_s=1, cap_s=300, jitter=False)
+    assert p.delay(5000) == 300
+    assert 0 <= BackoffPolicy(base_s=1, cap_s=300).delay(5000) <= 300

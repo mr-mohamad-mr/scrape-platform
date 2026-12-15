@@ -18,7 +18,8 @@ class BackoffPolicy:
         """Delay before retry number `attempt` (1-based)."""
         if attempt < 1:
             raise ValueError("attempt is 1-based")
-        ceiling = min(self.cap_s, self.base_s * (2 ** (attempt - 1)))
+        # Clamp the exponent: 2 ** n overflows float conversion for n >= 1024.
+        ceiling = min(self.cap_s, self.base_s * (2 ** min(attempt - 1, 1000)))
         if not self.jitter:
             return ceiling
         return (rng or random).uniform(0, ceiling)
