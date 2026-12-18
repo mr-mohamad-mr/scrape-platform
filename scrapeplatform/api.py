@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .observability import HttpMetrics, RequestContextMiddleware
 from .models import Job, JobSpec, JobStatus, QueueStats, Result, Timeseries, WorkerInfo
 from .scheduler import Schedule, ScheduleCreate, ScheduleExistsError, Scheduler
 from .store import DuplicateJobError, JobStore
@@ -30,6 +31,9 @@ class BatchResponse(BaseModel):
 def create_app(store: JobStore) -> FastAPI:
     app = FastAPI(title="scrape-platform", version=__version__)
     app.state.store = store
+    http_metrics = HttpMetrics()
+    app.state.http_metrics = http_metrics
+    app.add_middleware(RequestContextMiddleware, metrics=http_metrics)
     scheduler = Scheduler(store)
     app.state.scheduler = scheduler
 
@@ -124,6 +128,7 @@ def create_app(store: JobStore) -> FastAPI:
         lines += ["# HELP scrape_workers_alive Workers with a recent heartbeat",
                   "# TYPE scrape_workers_alive gauge",
                   f"scrape_workers_alive {sum(w.alive for w in ws)}"]
+        lines += http_metrics.render()
         return Response("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
     @app.post("/schedules", status_code=status.HTTP_201_CREATED, response_model=Schedule)

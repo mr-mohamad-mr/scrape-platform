@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import logging
 import os
 import signal
 
+from .observability import configure_logging
 from .fetcher import HttpxFetcher
 from .proxy import ProxyPool
 from .ratelimit import DomainRateLimiter
@@ -27,7 +27,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--burst", type=int, default=1)
     p.add_argument("--respect-robots", action="store_true")
     a = p.parse_args(argv)
-    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
+    log_format = os.environ.get("LOG_FORMAT", "text")
+    configure_logging(os.environ.get("LOG_LEVEL", "INFO"), log_format)
     store = JobStore(a.db)
 
     if a.role == "api":
@@ -35,7 +36,9 @@ def main(argv: list[str] | None = None) -> None:
 
         from .api import create_app
 
-        uvicorn.run(create_app(store), host=a.host, port=a.port)
+        # In JSON mode keep uvicorn on our handler so every line is one JSON object.
+        extra = {"log_config": None} if log_format.lower() == "json" else {}
+        uvicorn.run(create_app(store), host=a.host, port=a.port, **extra)
         return
 
     if a.role == "scheduler":

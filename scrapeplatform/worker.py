@@ -85,10 +85,14 @@ class Worker:
                 meta["extracted"] = extract(fetched.body, job.spec.extract)
             await asyncio.to_thread(self.store.complete, job.id, token, fetched, self.worker_id, meta)
             self.stats.succeeded += 1
+            log.info("job_succeeded", extra={"event": "job_succeeded", "job_id": job.id,
+                                             "worker_id": self.worker_id, "attempt": job.attempts,
+                                             "status": fetched.status_code})
         except StaleLeaseError:
             # Lease expired and job was reclaimed or cancelled: drop our result.
             self.stats.stale += 1
-            log.warning("stale lease for job %s, result discarded", job.id)
+            log.warning("stale lease for job %s, result discarded", job.id,
+                        extra={"event": "job_stale_lease", "job_id": job.id, "worker_id": self.worker_id})
         finally:
             self._sem.release()
 
@@ -98,8 +102,15 @@ class Worker:
                                       retryable=retryable, retry_in_s=delay)
         if job.status.value == "queued":
             self.stats.retried += 1
+            outcome = "job_retry_scheduled"
         else:
             self.stats.failed += 1
+            outcome = "job_failed"
+        # Error text goes in the log message/fields, never in a metric label.
+        log.warning("%s: %s", outcome, error, extra={
+            "event": outcome, "job_id": lease.job.id, "worker_id": self.worker_id,
+            "attempt": lease.job.attempts, "retryable": retryable,
+            "retry_in_s": round(delay, 3) if outcome == "job_retry_scheduled" else None})
 
     # ------------------------------------------------------------- heartbeat
     def _beat(self, stopped: bool = False) -> None:
