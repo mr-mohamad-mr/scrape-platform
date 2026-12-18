@@ -41,3 +41,24 @@ jobs:
           node-version: "20"
       - name: Test
         run: node --test tests/js/*.test.mjs
+
+  docker:
+    name: Docker compose end-to-end
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build images
+        run: docker compose build
+      - name: Start stack (api, scheduler, 2 workers, demo site, seeder)
+        run: docker compose up -d
+      - name: Wait for the seeded demo jobs to be scraped
+        run: python3 scripts/compose_smoke.py --api http://localhost:8000 --timeout 180
+      - name: Container health and logs
+        if: always()
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color --tail=60
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
