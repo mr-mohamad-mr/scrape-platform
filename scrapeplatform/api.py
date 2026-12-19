@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Query, Response, status
+from fastapi import FastAPI, HTTPException, Path as PathParam, Query, Response, status
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
 from .observability import HttpMetrics, RequestContextMiddleware
+from .security import SecurityHeadersMiddleware
 from .models import Job, JobSpec, JobStatus, QueueStats, Result, Timeseries, WorkerInfo
 from .scheduler import Schedule, ScheduleCreate, ScheduleExistsError, Scheduler
 from .store import DuplicateJobError, JobStore
@@ -28,11 +30,25 @@ class BatchResponse(BaseModel):
     duplicates: list[str]
 
 
+class JobFilter(BaseModel):
+    """Query parameters for ``GET /jobs`` (``?status=&limit=&offset=&q=``)."""
+
+    status: JobStatus | None = None
+    limit: int = Field(default=50, ge=1, le=500)
+    offset: int = Field(default=0, ge=0)
+    q: str | None = Field(default=None, max_length=200)
+
+
+JobId = Annotated[str, PathParam(min_length=1, max_length=64)]
+ScheduleId = Annotated[str, PathParam(min_length=1, max_length=64)]
+
+
 def create_app(store: JobStore) -> FastAPI:
     app = FastAPI(title="scrape-platform", version=__version__)
     app.state.store = store
     http_metrics = HttpMetrics()
     app.state.http_metrics = http_metrics
+    app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(RequestContextMiddleware, metrics=http_metrics)
     scheduler = Scheduler(store)
     app.state.scheduler = scheduler
@@ -67,21 +83,18 @@ def create_app(store: JobStore) -> FastAPI:
         return BatchResponse(created=created, duplicates=dups)
 
     @app.get("/jobs", response_model=list[Job])
-    def list_jobs(status_: JobStatus | None = Query(default=None, alias="status"),
-                  limit: int = Query(default=50, ge=1, le=500),
-                  offset: int = Query(default=0, ge=0),
-                  q: str | None = Query(default=None, max_length=200)) -> list[Job]:
-        return store.list_jobs(status_, limit, offset, search=q or None)
+    def list_jobs(f: Annotated[JobFilter, Query()]) -> list[Job]:
+        return store.list_jobs(f.status, f.limit, f.offset, search=f.q or None)
 
     @app.get("/jobs/{job_id}", response_model=Job)
-    def get_job(job_id: str) -> Job:
+    def get_job(job_id: JobId) -> Job:
         job = store.get(job_id)
         if not job:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="job not found")
         return job
 
     @app.get("/jobs/{job_id}/result", response_model=Result)
-    def get_result(job_id: str) -> Result:
+    def get_result(job_id: JobId) -> Result:
         if not store.get(job_id):
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="job not found")
         res = store.get_result(job_id)
@@ -90,7 +103,7 @@ def create_app(store: JobStore) -> FastAPI:
         return res
 
     @app.post("/jobs/{job_id}/cancel", response_model=Job)
-    def cancel(job_id: str) -> Job:
+    def cancel(job_id: JobId) -> Job:
         job = store.get(job_id)
         if not job:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="job not found")
@@ -100,16 +113,32 @@ def create_app(store: JobStore) -> FastAPI:
         assert cancelled is not None
         return cancelled
 
+    @app.post("/jobs/{job_id}/retry", response_model=Job)
+    def retry(job_id: JobId) -> Job:
+        """Redrive a dead-lettered (failed) or cancelled job with a fresh attempt budget."""
+        job = store.get(job_id)
+        if not job:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="job not found")
+        try:
+            requeued = store.requeue(job_id)
+        except DuplicateJobError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                detail={"error": "duplicate", "existing_id": exc.existing_id})
+        if requeued is None:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                detail=f"only failed or cancelled jobs can be retried (job is {job.status.value})")
+        return requeued
+
     @app.get("/stats", response_model=QueueStats)
     def stats() -> QueueStats:
         return store.stats()
 
     @app.get("/stats/timeseries", response_model=Timeseries)
-    def timeseries(minutes: int = Query(default=60, ge=1, le=1440)) -> Timeseries:
+    def timeseries(minutes: Annotated[int, Query(ge=1, le=1440)] = 60) -> Timeseries:
         return store.timeseries(minutes)
 
     @app.get("/workers", response_model=list[WorkerInfo])
-    def workers(alive_within_s: float = Query(default=30.0, gt=0, le=3600)) -> list[WorkerInfo]:
+    def workers(alive_within_s: Annotated[float, Query(gt=0, le=3600)] = 30.0) -> list[WorkerInfo]:
         return store.list_workers(alive_within_s=alive_within_s)
 
     @app.get("/metrics")
@@ -120,6 +149,9 @@ def create_app(store: JobStore) -> FastAPI:
         lines += [f'scrape_jobs{{status="{k}"}} {v}' for k, v in sorted(st.by_status.items())]
         lines += ["# HELP scrape_results_total Stored results", "# TYPE scrape_results_total gauge",
                   f"scrape_results_total {st.results}",
+                  "# HELP scrape_queue_oldest_ready_age_seconds Age of the oldest job waiting for a worker",
+                  "# TYPE scrape_queue_oldest_ready_age_seconds gauge",
+                  f"scrape_queue_oldest_ready_age_seconds {st.oldest_ready_age_s:.3f}",
                   "# HELP scrape_schedules Schedules by state", "# TYPE scrape_schedules gauge"]
         scheds = scheduler.list()
         lines += [f'scrape_schedules{{state="enabled"}} {sum(s.enabled for s in scheds)}',
@@ -143,23 +175,28 @@ def create_app(store: JobStore) -> FastAPI:
         return scheduler.list()
 
     @app.get("/schedules/{sid}", response_model=Schedule)
-    def get_schedule(sid: str) -> Schedule:
+    def get_schedule(sid: ScheduleId) -> Schedule:
         sch = scheduler.get(sid)
         if not sch:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="schedule not found")
         return sch
 
-    @app.post("/schedules/{sid}/{action}", response_model=Schedule)
-    def pause_resume(sid: str, action: str) -> Schedule:
-        if action not in ("pause", "resume"):
-            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="unknown action")
-        sch = scheduler.set_enabled(sid, action == "resume")
+    def _set_enabled(sid: str, enabled: bool) -> Schedule:
+        sch = scheduler.set_enabled(sid, enabled)
         if not sch:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="schedule not found")
         return sch
 
+    @app.post("/schedules/{sid}/pause", response_model=Schedule)
+    def pause_schedule(sid: ScheduleId) -> Schedule:
+        return _set_enabled(sid, False)
+
+    @app.post("/schedules/{sid}/resume", response_model=Schedule)
+    def resume_schedule(sid: ScheduleId) -> Schedule:
+        return _set_enabled(sid, True)
+
     @app.delete("/schedules/{sid}", status_code=status.HTTP_204_NO_CONTENT)
-    def delete_schedule(sid: str) -> None:
+    def delete_schedule(sid: ScheduleId) -> None:
         if not scheduler.delete(sid):
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="schedule not found")
 

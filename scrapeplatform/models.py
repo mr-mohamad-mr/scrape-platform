@@ -108,6 +108,7 @@ class QueueStats(BaseModel):
     by_status: dict[str, int]
     total: int
     results: int
+    oldest_ready_age_s: float = Field(default=0.0, description="Seconds the oldest ready job has waited")
 
 
 class WorkerInfo(BaseModel):
