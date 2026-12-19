@@ -67,3 +67,7 @@ queued|running ──cancel──▶ cancelled
 - **Correlation**: `RequestContextMiddleware` (pure ASGI, `scrapeplatform/observability.py`) accepts a log-safe `X-Request-ID` (`[A-Za-z0-9._-]{1,64}`) or mints one, echoes it on the response and exposes it to every log record via a context variable.
 - **Metrics**: RED per endpoint on `/metrics`: `scrape_http_requests_total{method,route,status_class}` and the `scrape_http_request_duration_seconds` histogram. Labels are route templates (`/jobs/{job_id}`) and status classes (`4xx`), never raw URLs, ids or error text, so cardinality stays bounded; unknown paths share one `<unmatched>` series.
 - **Logs**: `LOG_FORMAT=json` writes one JSON object per line (`ts`, `level`, `logger`, `msg`, `request_id`, plus event fields). Workers emit `job_succeeded`, `job_retry_scheduled`, `job_failed` and `job_stale_lease` events with `job_id`, `worker_id` and `attempt`.
+
+## Security and decisions
+
+Workers check every outbound request hop against an SSRF guard (`netguard.py`), and the API sends strict security headers (`security.py`). The reasoning behind the main design choices is recorded in [docs/adr/](adr/README.md).
