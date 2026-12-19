@@ -103,16 +103,33 @@ CREATE TABLE IF NOT EXISTS workers (
 """
 
 
+SCHEMA_VERSION = 1
+
+
 class JobStore:
-    def __init__(self, path: str = ":memory:", clock: Clock = utcnow):
+    def __init__(self, path: str = ":memory:", clock: Clock = utcnow, busy_timeout_ms: int = 5000):
         self._clock = clock
         self._lock = threading.RLock()
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
+        # Same PRAGMAs on every connection (API, scheduler and each worker process
+        # open their own): wait for the write lock instead of failing with
+        # SQLITE_BUSY, and in WAL mode fsync on checkpoint rather than every commit.
+        self._db.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
         if path != ":memory:":
             self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.execute("PRAGMA foreign_keys=ON")
-        self._db.executescript(_SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Create or upgrade the schema, tracked with ``PRAGMA user_version``."""
+        with self._lock:
+            version = self._db.execute("PRAGMA user_version").fetchone()[0]
+            if version > SCHEMA_VERSION:
+                raise RuntimeError(f"database schema v{version} is newer than this build (v{SCHEMA_VERSION})")
+            self._db.executescript(_SCHEMA)  # v1: idempotent CREATE ... IF NOT EXISTS
+            self._db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     # ------------------------------------------------------------------ utils
     def close(self) -> None:
@@ -285,6 +302,32 @@ class JobStore:
             )
         return self.get(job_id)
 
+    def requeue(self, job_id: str) -> Job | None:
+        """Redrive a dead-lettered (FAILED) or CANCELLED job: fresh attempts, ready now.
+
+        Returns ``None`` when the job does not exist or is not in a redrivable
+        state. Raises ``DuplicateJobError`` if another job with the same dedup
+        key is already active.
+        """
+        now = _iso(self._clock())
+        with self._tx() as db:
+            row = db.execute("SELECT status, dedup_key FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if row is None or row["status"] not in ("failed", "cancelled"):
+                return None
+            if row["dedup_key"]:
+                other = db.execute(
+                    "SELECT id FROM jobs WHERE dedup_key=? AND status IN ('queued','running')",
+                    (row["dedup_key"],),
+                ).fetchone()
+                if other:
+                    raise DuplicateJobError(other["id"])
+            db.execute(
+                """UPDATE jobs SET status='queued', attempts=0, last_error=NULL, available_at=?,
+                       updated_at=? WHERE id=?""",
+                (now, now, job_id),
+            )
+        return self.get(job_id)
+
     def reap_expired(self) -> int:
         """Return expired RUNNING jobs to the queue (or FAILED if out of attempts)."""
         now = _iso(self._clock())
@@ -344,9 +387,16 @@ class JobStore:
         with self._lock:
             rows = self._db.execute("SELECT status, COUNT(*) c FROM jobs GROUP BY status").fetchall()
             n_res = self._db.execute("SELECT COUNT(*) FROM results").fetchone()[0]
+            now = self._clock()
+            oldest = self._db.execute(
+                "SELECT MIN(available_at) FROM jobs WHERE status='queued' AND available_at <= ?",
+                (_iso(now),),
+            ).fetchone()[0]
         by = {s.value: 0 for s in JobStatus}
         by.update({r["status"]: r["c"] for r in rows})
-        return QueueStats(by_status=by, total=sum(by.values()), results=n_res)
+        # Queue lag: how long the oldest *ready* job has waited for a worker.
+        lag = max(0.0, (now - _dt(oldest)).total_seconds()) if oldest else 0.0
+        return QueueStats(by_status=by, total=sum(by.values()), results=n_res, oldest_ready_age_s=lag)
 
     # ---------------------------------------------------------------- workers
     def heartbeat(self, worker_id: str, *, concurrency: int, inflight: int, processed: int,
