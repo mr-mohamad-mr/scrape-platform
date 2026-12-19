@@ -8,10 +8,11 @@
   <script type="module" src="app.js"></script>
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to content</a>
   <header class="topbar">
     <h1>scrape-platform</h1>
     <span id="version" class="muted"></span>
-    <span id="conn" class="conn conn-unknown" title="API connection">connecting…</span>
+    <span id="conn" class="conn conn-unknown" title="API connection" role="status" aria-live="polite">connecting…</span>
     <div class="spacer"></div>
     <label class="inline">refresh
       <select id="refresh-every">
@@ -24,7 +25,7 @@
     <span id="updated" class="muted"></span>
   </header>
 
-  <main>
+  <main id="main" tabindex="-1">
     <section class="kpis" id="kpis" aria-label="Queue overview"></section>
 
     <section class="card" aria-labelledby="h-throughput">
@@ -46,7 +47,8 @@
       <section class="card" aria-labelledby="h-workers">
         <div class="card-head"><h2 id="h-workers">Workers</h2><span id="workers-count" class="muted"></span></div>
         <table class="tbl">
-          <thead><tr><th>Worker</th><th>State</th><th>In flight</th><th>Done</th><th>Failed</th><th>Last seen</th></tr></thead>
+          <caption class="visually-hidden">Workers and their recent activity</caption>
+          <thead><tr><th scope="col">Worker</th><th scope="col">State</th><th scope="col">In flight</th><th scope="col">Done</th><th scope="col">Failed</th><th scope="col">Last seen</th></tr></thead>
           <tbody id="workers"></tbody>
         </table>
       </section>
@@ -79,11 +81,12 @@
       <div class="card-head">
         <h2 id="h-jobs">Jobs</h2>
         <div class="spacer"></div>
-        <input id="search" type="search" placeholder="filter by URL or tag" maxlength="200">
+        <input id="search" type="search" placeholder="filter by URL or tag" maxlength="200" aria-label="Filter jobs by URL or tag">
         <select id="status-filter" aria-label="Status filter"><option value="">all statuses</option></select>
       </div>
       <table class="tbl">
-        <thead><tr><th>Status</th><th>URL</th><th>Prio</th><th>Attempts</th><th>Updated</th><th>Error</th><th></th></tr></thead>
+        <caption class="visually-hidden">Jobs, newest first</caption>
+        <thead><tr><th scope="col">Status</th><th scope="col">URL</th><th scope="col">Prio</th><th scope="col">Attempts</th><th scope="col">Updated</th><th scope="col">Error</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
         <tbody id="jobs"></tbody>
       </table>
       <div class="pager">
@@ -94,14 +97,15 @@
     <section class="card" aria-labelledby="h-sched">
       <div class="card-head"><h2 id="h-sched">Schedules</h2></div>
       <table class="tbl">
-        <thead><tr><th>Name</th><th>Cadence</th><th>URL</th><th>Next run</th><th>Runs</th><th>Skipped</th><th></th></tr></thead>
+        <caption class="visually-hidden">Recurring schedules</caption>
+        <thead><tr><th scope="col">Name</th><th scope="col">Cadence</th><th scope="col">URL</th><th scope="col">Next run</th><th scope="col">Runs</th><th scope="col">Skipped</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
         <tbody id="schedules"></tbody>
       </table>
     </section>
   </main>
 
-  <dialog id="detail">
-    <div class="card-head"><h2>Job <span id="d-id" class="mono"></span></h2><div class="spacer"></div>
+  <dialog id="detail" aria-labelledby="d-title">
+    <div class="card-head"><h2 id="d-title">Job <span id="d-id" class="mono"></span></h2><div class="spacer"></div>
       <button type="button" id="d-close" aria-label="Close">✕</button></div>
     <div id="d-body"></div>
   </dialog>

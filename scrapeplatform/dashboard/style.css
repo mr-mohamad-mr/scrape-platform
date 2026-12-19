@@ -3,8 +3,12 @@
   --accent: #5b8cff; --ok: #35c27a; --bad: #ef5b5b; --warn: #e5b53a; --run: #5b8cff; --idle: #8b93a7;
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 14px;
 }
+/* --accent-strong carries white button text at >= 4.5:1 (WCAG 1.4.3). */
+:root { --accent-strong: #2f5fd0; }
 @media (prefers-color-scheme: light) {
-  :root { --bg: #f5f6f8; --panel: #fff; --line: #e2e5ec; --text: #1b1f29; --muted: #687086; }
+  /* Status colours darkened so badge text keeps >= 4.5:1 on white panels. */
+  :root { --bg: #f5f6f8; --panel: #fff; --line: #e2e5ec; --text: #1b1f29; --muted: #5d6579;
+          --ok: #1a7f4b; --bad: #c62828; --warn: #8a6100; --run: #2f5fd0; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); }
@@ -47,7 +51,17 @@ main { padding: 16px 20px; display: grid; gap: 16px; max-width: 1400px; margin: 
 label.inline { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 12px; }
 input, select, textarea, button { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
 textarea { font-family: ui-monospace, monospace; font-size: 12px; resize: vertical; }
-button { cursor: pointer; background: var(--accent); border-color: var(--accent); color: #fff; }
+button { cursor: pointer; background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; min-height: 24px; min-width: 24px; }
+button.linkish { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: underline dotted; text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:focus { scroll-margin-top: 70px; } /* keep focused rows clear of the sticky top bar (WCAG 2.4.11) */
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.skip-link { position: absolute; left: 8px; top: -40px; z-index: 10; padding: 6px 10px; border-radius: 6px;
+  background: var(--accent-strong); color: #fff; }
+.skip-link:focus { top: 8px; }
+main:focus { outline: none; }
 button.ghost { background: transparent; color: var(--text); border-color: var(--line); padding: 3px 8px; font-size: 12px; }
 button.danger { background: transparent; color: var(--bad); border-color: var(--bad); padding: 3px 8px; font-size: 12px; }
 button:disabled { opacity: .5; cursor: default; }
