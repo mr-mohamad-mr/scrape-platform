@@ -1,5 +1,17 @@
+# Build context hygiene: only pyproject.toml, README.md, scrapeplatform/ and demo/ are needed.
 .git
-__pycache__
-*.db*
+.github
+.skills
+.venv
 .pytest_cache
+.hypothesis
+**/__pycache__
+*.egg-info
+*.db*
 tests
+docs
+scripts
+PROJECT_LOG.md
+.env
+.env.*
+build
