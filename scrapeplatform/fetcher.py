@@ -7,11 +7,20 @@ from typing import Protocol
 import httpx
 
 from .models import FetchResult, JobSpec
+from .netguard import BlockedUrlError, UrlGuard
 from .proxy import NoProxyAvailable, ProxyPool
 
 
 class FetchError(Exception):
-    """Network-level failure (DNS, connect, timeout). Always retryable."""
+    """Fetch failed before a response arrived.
+
+    Network failures (DNS, connect, timeout) are transient and ``retryable``;
+    a URL refused by the SSRF guard is permanent.
+    """
+
+    def __init__(self, message: str, *, retryable: bool = True):
+        super().__init__(message)
+        self.retryable = retryable
 
 
 class Fetcher(Protocol):
@@ -24,9 +33,15 @@ class HttpxFetcher:
     USER_AGENT = "scrape-platform/0.1 (+https://github.com/mr-mohamad-mr/scrape-platform)"
 
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None, max_body_bytes: int = 2_000_000,
-                 proxies: ProxyPool | None = None):
+                 proxies: ProxyPool | None = None, guard: UrlGuard | None = None,
+                 max_redirects: int = 10):
         self._transport = transport
-        self._client = httpx.AsyncClient(transport=transport, follow_redirects=True)
+        self._guard = guard
+        # The guard runs as a request hook, so every redirect hop is re-checked.
+        self._hooks = {"request": [self._check_request]} if guard is not None else {}
+        self._max_redirects = max_redirects
+        self._client = httpx.AsyncClient(transport=transport, follow_redirects=True,
+                                         max_redirects=max_redirects, event_hooks=self._hooks)
         self._proxy_clients: dict[str, httpx.AsyncClient] = {}
         self._pool = proxies
         self._max_body = max_body_bytes
@@ -36,8 +51,14 @@ class HttpxFetcher:
         if proxy is None or self._transport is not None:
             return self._client
         if proxy not in self._proxy_clients:
-            self._proxy_clients[proxy] = httpx.AsyncClient(proxy=proxy, follow_redirects=True)
+            self._proxy_clients[proxy] = httpx.AsyncClient(proxy=proxy, follow_redirects=True,
+                                                           max_redirects=self._max_redirects,
+                                                           event_hooks=self._hooks)
         return self._proxy_clients[proxy]
+
+    async def _check_request(self, request: httpx.Request) -> None:
+        assert self._guard is not None
+        await self._guard.check(str(request.url))
 
     async def fetch(self, spec: JobSpec) -> FetchResult:
         headers = {"User-Agent": self.USER_AGENT, **spec.headers}
@@ -51,6 +72,8 @@ class HttpxFetcher:
         try:
             resp = await self._client_for(proxy).request(spec.method, str(spec.url), headers=headers,
                                                          timeout=spec.timeout_s)
+        except BlockedUrlError as exc:
+            raise FetchError(f"blocked: {exc}", retryable=False) from exc
         except httpx.HTTPError as exc:  # TransportError, TimeoutException, ...
             if proxy:
                 self._pool.report_failure(proxy)

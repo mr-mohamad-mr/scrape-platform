@@ -8,6 +8,7 @@ import signal
 
 from .observability import configure_logging
 from .fetcher import HttpxFetcher
+from .netguard import UrlGuard
 from .proxy import ProxyPool
 from .ratelimit import DomainRateLimiter
 from .robots import RobotsCache
@@ -56,7 +57,8 @@ def main(argv: list[str] | None = None) -> None:
 
     async def run() -> None:
         pool = ProxyPool(a.proxy) if a.proxy else None
-        fetcher = HttpxFetcher(proxies=pool)
+        # SSRF guard is on by default; SCRAPE_ALLOWED_HOSTS / SCRAPE_ALLOW_PRIVATE relax it.
+        fetcher = HttpxFetcher(proxies=pool, guard=UrlGuard.from_env(dict(os.environ)))
         worker = Worker(store, fetcher, concurrency=a.concurrency,
                         limiter=DomainRateLimiter(a.rate, a.burst) if a.rate else None,
                         robots=RobotsCache(fetcher) if a.respect_robots else None)
