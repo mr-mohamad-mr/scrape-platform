@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 # HTTP status codes worth retrying; everything else in 4xx is permanent.
 RETRYABLE_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504})
@@ -27,3 +29,30 @@ class BackoffPolicy:
 
 def is_retryable_status(code: int) -> bool:
     return code in RETRYABLE_STATUS
+
+
+def parse_retry_after(value: str | None, now: datetime | None = None) -> float | None:
+    """Seconds to wait from a ``Retry-After`` header (RFC 9110 §10.2.3).
+
+    Accepts delta-seconds (``"120"``) or an HTTP-date. Returns ``None`` for a
+    missing or malformed value, and never a negative number.
+    """
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        return None
+    # ASCII digits only: str.isdigit() also accepts e.g. "¹" or "٣", which int() rejects
+    # (found by the Hypothesis property test in tests/test_properties.py).
+    if value.isascii() and value.isdigit():
+        return float(int(value))
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if when is None:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    now = now or datetime.now(timezone.utc)
+    return max(0.0, (when - now).total_seconds())
