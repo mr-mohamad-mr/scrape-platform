@@ -12,7 +12,7 @@ import socket
 import uuid
 from dataclasses import dataclass, field
 
-from .backoff import BackoffPolicy, is_retryable_status
+from .backoff import BackoffPolicy, is_retryable_status, parse_retry_after
 from .fetcher import Fetcher, FetchError
 from urllib.parse import urlsplit
 
@@ -45,6 +45,7 @@ class Worker:
     backoff: BackoffPolicy = field(default_factory=BackoffPolicy)
     limiter: DomainRateLimiter | None = None
     robots: RobotsCache | None = None
+    max_retry_after_s: float = 3600.0  # ceiling on a server-requested Retry-After wait
     worker_id: str = field(default_factory=lambda: f"{socket.gethostname()}-{uuid.uuid4().hex[:6]}")
     stats: WorkerStats = field(default_factory=WorkerStats)
 
@@ -69,7 +70,7 @@ class Worker:
             try:
                 fetched = await self.fetcher.fetch(job.spec)
             except FetchError as exc:
-                await self._fail(lease, str(exc), retryable=True)
+                await self._fail(lease, str(exc), retryable=exc.retryable)
                 return
             except Exception as exc:  # bug in a fetcher/extractor: don't retry forever
                 log.exception("unexpected error on job %s", job.id)
@@ -77,8 +78,11 @@ class Worker:
                 return
 
             if fetched.status_code >= 400:
+                # Honour the server's Retry-After (429/503) instead of retrying sooner.
+                wait = parse_retry_after(fetched.headers.get("retry-after"))
                 await self._fail(lease, f"HTTP {fetched.status_code}",
-                                 retryable=is_retryable_status(fetched.status_code))
+                                 retryable=is_retryable_status(fetched.status_code),
+                                 min_delay_s=min(wait, self.max_retry_after_s) if wait else 0.0)
                 return
             meta: dict = {}
             if job.spec.extract:
@@ -96,8 +100,8 @@ class Worker:
         finally:
             self._sem.release()
 
-    async def _fail(self, lease: Lease, error: str, *, retryable: bool) -> None:
-        delay = self.backoff.delay(lease.job.attempts)
+    async def _fail(self, lease: Lease, error: str, *, retryable: bool, min_delay_s: float = 0.0) -> None:
+        delay = max(self.backoff.delay(lease.job.attempts), min_delay_s)
         job = await asyncio.to_thread(self.store.fail, lease.job.id, lease.token, error,
                                       retryable=retryable, retry_in_s=delay)
         if job.status.value == "queued":
