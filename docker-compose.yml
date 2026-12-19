@@ -11,20 +11,27 @@ services:
     <<: *common
     command: ["scheduler"]
     depends_on: [api]
+    healthcheck: { disable: true }  # the image's HTTP healthcheck is for the api role
   worker:
     <<: *common
     command: ["worker", "--concurrency", "8", "--rate", "5", "--burst", "5", "--respect-robots"]
+    # The SSRF guard refuses private addresses; the demo site lives on the
+    # compose network, so it is allowlisted by name.
+    environment: { SCRAPE_ALLOWED_HOSTS: "demo-site" }
     depends_on: [api]
     deploy: { replicas: 2 }
+    healthcheck: { disable: true }
   demo-site:
     <<: *common
     entrypoint: ["python", "/app/demo/site.py"]
     command: ["--port", "9000"]
+    healthcheck: { disable: true }
   seed:
     <<: *common
     entrypoint: ["python", "/app/demo/seed.py"]
     command: ["--api", "http://api:8000", "--target", "http://demo-site:9000"]
     depends_on: [api, demo-site]
     restart: "no"
+    healthcheck: { disable: true }
 volumes:
   data:
