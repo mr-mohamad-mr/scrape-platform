@@ -54,6 +54,7 @@ function renderKpis(stats, workers) {
     ["Succeeded", formatNumber(by.succeeded)],
     ["Failed", formatNumber(by.failed)],
     ["Success rate", rate === null ? "–" : `${rate.toFixed(1)}%`],
+    ["Queue lag", formatDuration((stats.oldest_ready_age_s ?? 0) * 1000)],
     ["Workers", `${alive.length}`],
     ["Capacity", `${alive.reduce((a, w) => a + w.inflight, 0)} / ${alive.reduce((a, w) => a + w.concurrency, 0)}`],
   ];
@@ -82,16 +83,22 @@ function renderWorkers(workers) {
 
 function renderJobs(jobs) {
   const now = Date.now();
+  // The URL is a native <button>, so job details open from the keyboard too
+  // (Tab + Enter/Space); a click anywhere else on the row still works for mice.
   $("jobs").replaceChildren(...(jobs.length ? jobs.map((j) => el("tr", { class: "clickable", onclick: () => openJob(j.id) },
     el("td", {}, el("span", { class: statusClass(j.status) }, j.status)),
-    el("td", { class: "url", title: j.spec.url }, j.spec.url),
+    el("td", { class: "url", title: j.spec.url },
+      el("button", { type: "button", class: "linkish", "aria-label": `Details for job ${j.spec.url}`,
+                     onclick: (e) => { e.stopPropagation(); openJob(j.id); } }, j.spec.url)),
     el("td", {}, j.spec.priority),
     el("td", {}, `${j.attempts} / ${j.spec.max_attempts}`),
     el("td", { title: j.updated_at }, relativeTime(j.updated_at, now)),
     el("td", { class: "err", title: j.last_error || "" }, j.last_error ? truncate(j.last_error, 60) : ""),
     el("td", {}, ["queued", "running"].includes(j.status)
       ? el("button", { type: "button", class: "danger", onclick: (e) => { e.stopPropagation(); cancelJob(j.id); } }, "Cancel")
-      : ""),
+      : ["failed", "cancelled"].includes(j.status)
+        ? el("button", { type: "button", class: "ghost", onclick: (e) => { e.stopPropagation(); retryJob(j.id); } }, "Retry")
+        : ""),
   )) : [emptyRow(7, state.q || state.status ? "No jobs match this filter." : "No jobs yet. Submit one above.")]));
   $("page").textContent = `${state.offset + 1}–${state.offset + jobs.length}`;
   $("prev").disabled = state.offset === 0;
@@ -121,6 +128,8 @@ async function act(path, method) {
 }
 
 async function cancelJob(id) { await act(`/jobs/${id}/cancel`, "POST"); }
+
+async function retryJob(id) { await act(`/jobs/${id}/retry`, "POST"); }
 
 async function openJob(id) {
   const d = $("detail");
