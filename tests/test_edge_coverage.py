@@ -64,5 +64,6 @@ def test_retry_after_garbage_date_is_none():
 
 def test_retry_after_naive_http_date_treated_as_utc():
     now = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
-    assert parse_retry_after("Thu, 01 Jan 2026 00:01:00 -0000", now=now) == 60.0
+    naive = "Thu, 01 Jan 2026 00:01:00 -0000"
+    assert parse_retry_after(naive, now=now) == 60.0
     assert parse_retry_after("Wed, 31 Dec 2025 23:00:00 GMT", now=now) == 0.0
